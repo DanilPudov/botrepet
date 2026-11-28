@@ -765,3 +765,36 @@ def test_student_creation_failure_does_not_open_price_step(aud, monkeypatch):
     assert bot.get_pending(uid)["шаг"] == "новый_ученик"
     assert "Не удалось добавить ученика" in aud.send.await_args.args[1]
     bot.students_module.set_rate.assert_not_called()
+
+
+@pytest.mark.parametrize("person", ["student", "parent"])
+def test_student_card_and_schedule_link_to_telegram_account_id(aud, monkeypatch, person):
+    uid, tutor = ACTORS["owner"]
+    field = "ссылка_ученика" if person == "student" else "ссылка_родителя"
+    display = "Алекс" if person == "student" else "Лина"
+    url = "tg://user?id=4321098765"
+
+    def save_link(row, **kwargs):
+        assert row == 3 and kwargs["match_parent"] == "Лина"
+        aud.roster[1][field] = kwargs[f"{person}_link"]
+        return True
+
+    monkeypatch.setattr(bot.students_module, "update_student_row", save_link)
+    bot.schedule_module.entries_of.return_value = [{
+        "id": "2", "репетитор": tutor, "ученик": "Алекс", "родитель": "Лина",
+        "дни": "Вс", "время": "13:00", "цена": "1500",
+    }]
+
+    async def run():
+        await aud.click(uid, "student:AP201102")
+        prompt = await aud.click(uid, f"sedit:link_{person}")
+        assert "id:123456789" in prompt.edit_message_text.await_args.args[0]
+        await aud.type(uid, "id:4321098765")
+        assert aud.roster[1][field] == url
+        card = await aud.click(uid, "student:AP201102")
+        anchor = f'<a href="{url}">{display}</a>'
+        assert anchor in card.edit_message_text.await_args.args[0]
+        schedule, _ = await bot.schedule_view(uid, 7)
+        assert anchor in schedule
+
+    asyncio.run(run())

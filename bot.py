@@ -926,19 +926,10 @@ async def schedule_view(user_id: int, days: int) -> tuple[str, list[list[tuple[s
         for d in schedule_module.parse_days(str(e.get("дни", ""))):
             weekly[d].append(e)
 
-    def esc(v) -> str:
-        return html.escape(str(v or ""))
-
     try:
         _students = list(students_module.students_of(tutor))
     except Exception:  # noqa: BLE001
         _students = []
-
-    def _link(url: str, label: str) -> str:
-        url = (url or "").strip()
-        if url.startswith("http://") or url.startswith("https://"):
-            return f'<a href="{esc(url)}">{esc(label)}</a>'
-        return esc(label)
 
     def _match_student(name: str, parent: str = "") -> dict:
         """Ученик по имени, при тёзках — по родителю (иначе без ссылок)."""
@@ -955,9 +946,9 @@ async def schedule_view(user_id: int, days: int) -> tuple[str, list[list[tuple[s
         name = e.get("ученик", "")
         parent = e.get("родитель", "")
         st = _match_student(name, parent)
-        out = _link(st.get("ссылка_ученика", ""), name)
+        out = links_module.link_html(st.get("ссылка_ученика", ""), name)
         if parent:
-            out += " (" + _link(st.get("ссылка_родителя", ""), parent) + ")"
+            out += " (" + links_module.link_html(st.get("ссылка_родителя", ""), parent) + ")"
         return out
 
     today_wd = dt.date.today().weekday()
@@ -1033,9 +1024,6 @@ async def schedule_view(user_id: int, days: int) -> tuple[str, list[list[tuple[s
                                   1, e, True))
         day_items.sort(key=lambda t: (t[0], t[1]))
         for _k, _o, e, is_single in day_items:
-            who = esc(e.get("ученик", ""))
-            if e.get("родитель"):
-                who += f" ({esc(e['родитель'])})"
             price = f" — {e['цена']} ₽" if e.get("цена") else ""
             tm = str(e.get("время", ""))
             if is_single:
@@ -1083,9 +1071,6 @@ async def schedule_view(user_id: int, days: int) -> tuple[str, list[list[tuple[s
             parts.append(f"<b>{names[d]} {day_date:%d.%m}</b> — "
                          f"{len(day_items) - _cancelled_today} зан.")
             for _k, _o, e, is_single in day_items:
-                who = esc(e.get("ученик", ""))
-                if e.get("родитель"):
-                    who += f" ({esc(e['родитель'])})"
                 price = f" — {e['цена']} ₽" if e.get("цена") else ""
                 tm = str(e.get("время", ""))
                 if is_single:
@@ -2056,7 +2041,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             set_pending(user.id, p)
             await q.edit_message_text(
                 ("🔗 Ссылка на чат с учеником.\n\nМожно отправить:\n"
-                 "• номер телефона — надёжнее всего (username может измениться)\n"
+                 "• Telegram ID в формате id:123456789\n"
                  "• https://t.me/username или @username\n"
                  "• ссылку на ВК: vk.com/username\n"
                  "• любой другой мессенджер или сайт (wa.me, viber, ok.ru, …)\n"
@@ -2064,6 +2049,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                  "«-» — убрать ссылку."
                  if what == "link_student" else
                  "🔗 Ссылка на чат с родителем.\n\nМожно отправить:\n"
+                 "• Telegram ID в формате id:123456789\n"
                  "• https://t.me/username или @username\n"
                  "• ссылку на ВК: vk.com/username\n"
                  "• любой другой мессенджер (wa.me, viber, …)\n"
@@ -4081,7 +4067,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if norm is None:
                 await _send(update,
                             "Не понял ссылку. Можно:\n"
-                            "• номер телефона (надёжнее: username может измениться)\n"
+                            "• Telegram ID в формате id:123456789\n"
                             "• https://t.me/username или @username\n"
                             "• vk.com/username (ВК)\n"
                             "• https://wa.me/79991234567 (WhatsApp)\n"

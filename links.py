@@ -64,6 +64,9 @@ _VK_PROFILE = re.compile(r"^(id\d+|[A-Za-z0-9._]+)$")
 
 # Сколько цифр считаем телефоном.
 _PHONE_MIN, _PHONE_MAX = 10, 13
+_TG_ID_PREFIX = re.compile(r"^(?:id\s*:\s*|id\s+|tg://user\?id=)", re.IGNORECASE)
+_TG_USER_LINK = re.compile(r"tg://user\?id=([1-9][0-9]{0,12})", re.IGNORECASE)
+_TG_MAX_USER_ID = (1 << 40) - 1
 
 
 # --------------------------------------------------------------------------- #
@@ -104,6 +107,7 @@ def normalize_link(raw: str) -> str | None:
     ""/«-»/«—»/«нет»/«убрать» -> "" (ссылку убрать)
     есть «://»                -> как есть
     «@name»                   -> https://t.me/name (пустое имя -> None)
+    «id:123456789»            -> tg://user?id=123456789
     «vk.com/ivan»             -> https://vk.com/ivan
     «8 999 123-45-67»         -> https://t.me/+79991234567
     иначе                     -> None (не распознано)
@@ -111,6 +115,13 @@ def normalize_link(raw: str) -> str | None:
     s = (raw or "").strip()
     if s.lower() in EMPTY_INPUTS:
         return ""
+    prefix = _TG_ID_PREFIX.match(s)
+    if prefix:
+        digits = s[prefix.end():]
+        if not re.fullmatch(r"[0-9]{1,13}", digits):
+            return None
+        user_id = int(digits)
+        return f"tg://user?id={user_id}" if 0 < user_id <= _TG_MAX_USER_ID else None
     if "://" in s:                       # tg://, viber://, whatsapp://, max:// …
         return s
     if _SCHEME.match(s) and " " not in s:  # mailto:, tel: и прочие схемы
@@ -196,7 +207,7 @@ def dialog_link(url: str) -> str:
 # HTML для Telegram
 # --------------------------------------------------------------------------- #
 def link_html(url: str, label: str) -> str:
-    """<a href="url">label</a> для http(s)-ссылки, иначе — только текст.
+    """Кликабельное имя для HTTP(S) и ссылок на пользователя по Telegram ID.
 
     Пустой label -> пустая строка (показывать нечего).
     """
@@ -206,7 +217,9 @@ def link_html(url: str, label: str) -> str:
     u = (url or "").strip()
     low = u.lower()
     escaped = html.escape(text)
-    if low.startswith("http://") or low.startswith("https://"):
+    tg_user = _TG_USER_LINK.fullmatch(u)
+    if low.startswith(("http://", "https://")) or (
+            tg_user and int(tg_user[1]) <= _TG_MAX_USER_ID):
         return f'<a href="{html.escape(u, quote=True)}">{escaped}</a>'
     return escaped
 
