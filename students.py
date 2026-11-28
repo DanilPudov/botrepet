@@ -242,14 +242,33 @@ def ensure_student_ids(tutor: str = "") -> int:
         return written
 
 
+def _student_identity(student: str, parent: str) -> tuple[str, str]:
+    return norm_name(student or "").casefold(), norm_name(parent or "").casefold()
+
+
+def find_student_exact(tutor: str, student: str, parent: str) -> dict | None:
+    expected = _student_identity(student, parent)
+    return next((profile for profile in students_of(tutor)
+                 if _student_identity(profile["ученик"], profile.get("родитель", ""))
+                 == expected), None)
+
+
 def add_student(tutor: str, student: str, parent: str = "", rate: str = "",
                 comment: str = "", student_link: str = "",
                 parent_link: str = "", sender: str = "") -> int:
-    """Добавляет ученика. Возвращает номер строки."""
+    """Добавляет карточку или возвращает строку уже созданной карточки."""
     with sheets_util.RECORD_ID_LOCK:
         ensure_sheet(tutor)
         sh_id = workspaces.spreadsheet_for(tutor)
         rows = _rows(tutor, fresh=True)
+        expected = _student_identity(student, parent)
+        existing = [n for n, row in enumerate(rows[1:], start=2)
+                    if names_match(_cell(row, 0), tutor)
+                    and _student_identity(_cell(row, 1), _cell(row, 2)) == expected]
+        if len(existing) > 1:
+            raise ValueError("Несколько одинаковых карточек ученика")
+        if existing:
+            return existing[0]
         last = 1
         for n, row in enumerate(rows, start=1):
             if any(str(x).strip() for x in row):

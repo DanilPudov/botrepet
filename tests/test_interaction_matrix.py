@@ -725,3 +725,43 @@ def test_reminder_reports_success_when_only_schedule_marker_fails(aud, monkeypat
     aud.append.assert_called_once()
     assert aud.append.call_args.args[0]["сумма"] == "1500"
     assert "Занятие записано" in q.edit_message_text.await_args.args[0]
+
+
+@pytest.mark.parametrize("method", ["button", "text", "old-draft"])
+def test_new_namesake_saves_price_to_created_row(aud, monkeypatch, method):
+    uid, tutor = ACTORS["owner"]
+    create = Mock(return_value=7)
+    monkeypatch.setattr(bot.students_module, "add_student", create)
+    rate = bot.students_module.set_rate
+
+    async def run():
+        if method == "old-draft":
+            bot.set_pending(uid, {"шаг": "н_цена", "репетитор": tutor,
+                                  "ученик": "Алекс", "родитель": ""})
+        else:
+            await aud.click(uid, "add_student2")
+            await aud.type(uid, "Алекс")
+            assert bot.get_pending(uid)["row"] == 7
+        if method == "button":
+            await aud.click(uid, "n:price:1500")
+        else:
+            await aud.type(uid, "1500")
+
+    asyncio.run(run())
+    create.assert_called_once_with(tutor, "Алекс", "")
+    rate.assert_called_once_with(tutor, "Алекс", "1500", parent="", where_row=7)
+    assert bot.get_pending(uid)["шаг"] == "н_коммент"
+
+
+def test_student_creation_failure_does_not_open_price_step(aud, monkeypatch):
+    uid, _ = ACTORS["owner"]
+    monkeypatch.setattr(bot.students_module, "add_student", Mock(side_effect=TimeoutError()))
+
+    async def run():
+        await aud.click(uid, "add_student2")
+        await aud.type(uid, "Алекс (Другая)")
+
+    asyncio.run(run())
+    assert bot.get_pending(uid)["шаг"] == "новый_ученик"
+    assert "Не удалось добавить ученика" in aud.send.await_args.args[1]
+    bot.students_module.set_rate.assert_not_called()

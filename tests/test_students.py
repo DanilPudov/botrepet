@@ -368,6 +368,17 @@ def test_existing_api_still_works(env):
     assert students.students_of(TUTOR) == []
 
 
+def test_add_namesake_uses_parent_and_retry_reuses_same_card(env):
+    env.sheet.rows = [HEADER, row(student="Алекс", parent="Ирина")]
+    assert students.add_student(TUTOR, "Алекс", "Ольга") == 3
+    assert students.add_student(TUTOR, "АЛЕКС", "  Ольга ") == 3
+    assert students.find_student_exact(TUTOR, "алекс", "Ольга")["row"] == 3
+    assert students.find_student_exact(TUTOR, "Алекс", "") is None
+    assert students.set_rate(TUTOR, "Алекс", "1500", parent="Ольга", where_row=3)
+    assert env.sheet.rows[1][3] == "1700"
+    assert env.sheet.rows[2][3] == "1500"
+
+
 def test_rate_updates_only_matching_active_lessons_in_one_request(env, monkeypatch):
     import datetime as dt
     import schedule

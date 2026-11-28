@@ -632,6 +632,17 @@ def _save_pending_rate(tutor: str, p: dict, amount: int) -> bool:
         return False
 
 
+def _ensure_student_row(tutor: str, p: dict) -> bool:
+    if not tutor or not p.get("ученик"):
+        return False
+    try:
+        p["row"] = students_module.add_student(tutor, p["ученик"], p.get("родитель", ""))
+    except Exception as error:  # noqa: BLE001
+        log(f"Не удалось добавить ученика: {type(error).__name__}")
+        return False
+    return True
+
+
 def _card_text(s: dict, sched: str, html_mode: bool = False) -> str:
     """Карточка ученика. Имя — кликабельная ссылка (синяя), без показа URL."""
     name = s.get("ученик", "")
@@ -2506,9 +2517,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if p.get("шаг") != "н_цена":
             await q.edit_message_text("Кнопка устарела. Откройте карточку ученика.")
             return
+        tutor = tutor_of(p, user)
+        if not p.get("row") and not _ensure_student_row(tutor, p):
+            await _send(update, "Не удалось добавить ученика. Попробуйте ещё раз.")
+            return
         if val != "skip":
             amount = parse_amount(val)
-            if amount is None or not _save_pending_rate(tutor_of(p, user), p, amount):
+            if amount is None or not _save_pending_rate(tutor, p, amount):
                 await _send(update, "Не удалось сохранить цену. Попробуйте ещё раз.")
                 return
             p["тариф"] = str(amount)
@@ -3744,10 +3759,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if students_module.find_student(tutor, new_name):
             await _send(update, "Такое имя тоже уже есть. Напишите другое.")
             return
-        students_module.add_student(tutor, new_name, p.get("дубль_родитель", ""))
+        p.update({"ученик": new_name, "родитель": p.get("дубль_родитель", "")})
+        if not _ensure_student_row(tutor, p):
+            await _send(update, "Не удалось добавить ученика. Попробуйте ещё раз.")
+            return
         log_action(user.id, "добавил ученика",
                    f"{new_name} ({p.get('дубль_родитель') or 'без родителя'})")
-        p.update({"ученик": new_name, "родитель": p.get("дубль_родитель", "")})
         if p.get("режим") == "ученики":
             p.pop("режим", None)
             p["шаг"] = "н_цена"
@@ -3953,7 +3970,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if amt is None:
             await _send(update, "Напишите число, например 1700.")
             return
-        if not _save_pending_rate(tutor_of(p, user), p, amt):
+        tutor = tutor_of(p, user)
+        if not p.get("row") and not _ensure_student_row(tutor, p):
+            await _send(update, "Не удалось добавить ученика. Попробуйте ещё раз.")
+            return
+        if not _save_pending_rate(tutor, p, amt):
             await _send(update, "Не удалось сохранить цену. Попробуйте ещё раз.")
             return
         p.update({"тариф": str(amt), "шаг": "н_коммент"})
@@ -3964,8 +3985,16 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- новый ученик: комментарий
     if step == "н_коммент":
-        students_module.update_student(tutor_of(p, user), p.get("ученик", ""),
-                                       comment=text[:300])
+        try:
+            saved = students_module.update_student(
+                tutor_of(p, user), p.get("ученик", ""), comment=text[:300], **_where(p))
+        except Exception as error:  # noqa: BLE001
+            log(f"Не удалось сохранить комментарий: {type(error).__name__}")
+            saved = False
+        if not saved:
+            await _send(update, "Не удалось сохранить комментарий. Попробуйте ещё раз.",
+                        reply_markup=kb([[("Пропустить", "n:comment:skip")]]))
+            return
         p.update({"шаг": "н_расписание"})
         set_pending(user.id, p)
         await _send(update, "Комментарий сохранён.\n\n"
@@ -4187,8 +4216,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         p["родитель"] = parent
         p["тариф"] = ""
         tutor_check = p.get("репетитор") or name_by_id(user.id) or ""
-        dup = students_module.find_student(tutor_check, student) if tutor_check else None
-        if dup and norm_name(dup.get("родитель", "")) == norm_name(parent):
+        try:
+            dup = students_module.find_student_exact(tutor_check, student, parent) if tutor_check else None
+        except Exception as error:  # noqa: BLE001
+            log(f"Не удалось проверить карточку ученика: {type(error).__name__}")
+            await _send(update, "Не удалось проверить список учеников. Попробуйте ещё раз.")
+            return
+        if dup:
             p.update({"шаг": "дубль_ученика", "репетитор": tutor_check,
                       "дубль_родитель": parent})
             set_pending(user.id, p)
@@ -4204,12 +4238,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         ]))
             return
         # запоминаем ученика в списке (если ещё нет)
-        tutor = p.get("репетитор") or name_by_id(user.id) or ""
-        if tutor and not students_module.find_student(tutor, student):
-            try:
-                students_module.add_student(tutor, student, parent)
-            except Exception as e:  # noqa: BLE001
-                log(f"Не смог сохранить ученика в список: {e}")
+        tutor = tutor_check
+        if not _ensure_student_row(tutor, p):
+            await _send(update, "Не удалось добавить ученика. Попробуйте ещё раз.")
+            return
         if p.get("режим") == "ученики":
             p.pop("режим", None)
             p.update({"ученик": student, "родитель": parent,
