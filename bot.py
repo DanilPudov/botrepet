@@ -47,7 +47,7 @@ from telegram import (
     LinkPreviewOptions,
 )
 from telegram.constants import ParseMode
-from telegram.error import InvalidToken, NetworkError, RetryAfter
+from telegram.error import InvalidToken, NetworkError, RetryAfter, TelegramError
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -3037,7 +3037,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --------------------------------------------------------------------------- #
 CONTACT_LINK_FORMATS = (
     "Можно отправить Telegram ID <code>id:123456789</code>, "
-    "имя <code>@username</code>, номер телефона или ссылку на мессенджер.\n\n"
+    "имя <code>@username</code>, номер с <code>+</code> или ссылку на мессенджер.\n\n"
     "«-» — убрать ссылку."
 )
 
@@ -4076,12 +4076,27 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if step in ("правка_link_student", "правка_link_parent"):
         tutor = p.get("репетитор") or name_by_id(user.id) or ""
         student = p.get("ученик") or ""
-        link = normalize_link(text)
+        markup = kb([[("Отменить", "students")]])
+        if re.fullmatch(r"[0-9]{10,13}", text):
+            await _send(update, "Уточните, что это за число. Для Telegram ID добавьте "
+                        "<code>id:</code> перед цифрами. Для телефона добавьте <code>+</code> "
+                        "и код страны.", parse_mode=ParseMode.HTML, reply_markup=markup)
+            return
+        link = normalize_link(f"id:{text}" if re.fullmatch(r"[0-9]{1,9}", text) else text)
         if link is None:
             await _send(update, f"Не понял ссылку. Попробуйте ещё раз.\n\n{CONTACT_LINK_FORMATS}",
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=kb([[("Отменить", "students")]]))
+                        parse_mode=ParseMode.HTML, reply_markup=markup)
             return
+        telegram_id = links_module.telegram_user_id(link)
+        if telegram_id is not None:
+            try:
+                account = await context.bot.get_chat(telegram_id)
+            except TelegramError:
+                pass
+            else:
+                username = getattr(account, "username", None)
+                if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]+", username):
+                    link = f"https://t.me/{username}"
         row = p.get("row")
         field = "student_link" if step == "правка_link_student" else "parent_link"
         if row:
@@ -4094,7 +4109,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if saved:
             log_action(user.id, "изменил ссылку родителя" if step == "правка_link_parent"
                        else "изменил ссылку ученика", f"{tutor} — {student}")
-            await _send(update, "✅ Ссылка сохранена.",
+            status = "✅ Ссылка сохранена."
+            if links_module.telegram_user_id(link) is not None:
+                status += (" Telegram может не подсветить имя по ID. "
+                           "Если у контакта есть публичный @username, его можно сохранить вместо ID.")
+            await _send(update, status,
                         reply_markup=kb([[("⬅️ К ученикам", "students")]]))
         else:
             await _send(update,

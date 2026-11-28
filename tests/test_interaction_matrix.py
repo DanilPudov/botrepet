@@ -36,7 +36,8 @@ def cb_update(uid, data):
 
 
 def make_context():
-    return SimpleNamespace(args=[], bot=SimpleNamespace(send_message=AsyncMock()))
+    return SimpleNamespace(args=[], bot=SimpleNamespace(
+        send_message=AsyncMock(), get_chat=AsyncMock(return_value=SimpleNamespace(username=None))))
 
 
 def save_button(uid, *, force=False):
@@ -840,6 +841,45 @@ def test_invalid_contact_replaces_prompt_without_link_preview(aud, monkeypatch, 
     asyncio.run(run())
     assert [call.kwargs["message_id"] for call in delete.await_args_list] == [70, 71, 72]
     assert write.call_args.kwargs[f"{person}_link"] == "tg://user?id=123456789"
+
+
+@pytest.mark.parametrize("source,username,expected", [
+    ("123456789", "account_name", "https://t.me/account_name"),
+    ("id:1234567890", "account_name", "https://t.me/account_name"),
+    ("id:1234567890", None, "tg://user?id=1234567890"),
+    ("id:1234567890", bot.TelegramError("Chat not found"), "tg://user?id=1234567890"),
+    ("1234567890", None, None),
+    ("+79991234567", None, "https://t.me/+79991234567"),
+])
+def test_contact_uses_public_username_or_preserves_id(aud, monkeypatch, source, username, expected):
+    uid, _ = ACTORS["owner"]
+    save = Mock(return_value=True)
+    monkeypatch.setattr(bot.students_module, "update_student_row", save)
+    get_chat = aud.context.bot.get_chat
+    if isinstance(username, Exception):
+        get_chat.side_effect = username
+    else:
+        get_chat.return_value = SimpleNamespace(username=username)
+
+    async def run():
+        await aud.click(uid, "student:AP201102")
+        await aud.click(uid, "sedit:link_parent")
+        await aud.type(uid, source)
+
+    asyncio.run(run())
+    response = aud.send.await_args.args[1]
+    if expected is None:
+        save.assert_not_called()
+        get_chat.assert_not_awaited()
+        assert "Уточните" in response
+        assert bot.get_pending(uid)["шаг"] == "правка_link_parent"
+    else:
+        assert save.call_args.kwargs["parent_link"] == expected
+        assert ("Telegram может не подсветить имя" in response) == expected.startswith("tg://")
+        if source.startswith("+"):
+            get_chat.assert_not_awaited()
+        else:
+            get_chat.assert_awaited_once_with(int(source.removeprefix("id:")))
 
 
 @pytest.mark.parametrize("target", ["nav:back", "menu", "sched:month"])

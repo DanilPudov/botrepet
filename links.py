@@ -25,6 +25,7 @@ __all__ = [
     "dialog_link",
     "link_html",
     "normalize_link",
+    "telegram_user_id",
 ]
 
 # Популярные в России мессенджеры: название + по каким доменам узнаём.
@@ -206,6 +207,15 @@ def dialog_link(url: str) -> str:
 # --------------------------------------------------------------------------- #
 # HTML для Telegram
 # --------------------------------------------------------------------------- #
+def telegram_user_id(url: str) -> int | None:
+    match = _TG_USER_LINK.fullmatch((url or "").strip())
+    if match:
+        user_id = int(match[1])
+        if user_id <= _TG_MAX_USER_ID:
+            return user_id
+    return None
+
+
 def link_html(url: str, label: str) -> str:
     """Кликабельное имя для HTTP(S) и ссылок на пользователя по Telegram ID.
 
@@ -217,9 +227,7 @@ def link_html(url: str, label: str) -> str:
     u = (url or "").strip()
     low = u.lower()
     escaped = html.escape(text)
-    tg_user = _TG_USER_LINK.fullmatch(u)
-    if low.startswith(("http://", "https://")) or (
-            tg_user and int(tg_user[1]) <= _TG_MAX_USER_ID):
+    if low.startswith(("http://", "https://")) or telegram_user_id(u) is not None:
         return f'<a href="{html.escape(u, quote=True)}">{escaped}</a>'
     return escaped
 
