@@ -514,7 +514,7 @@ def _countdown(day: dt.date, time_str: str) -> str:
 
 
 async def _delete_notice_job(context):
-    """Удалить служебное сообщение «добавлено» через пару секунд."""
+    """Удалить служебное сообщение по его chat ID и message ID."""
     data = context.job.data or {}
     try:
         await context.bot.delete_message(chat_id=data["chat"], message_id=data["mid"])
@@ -758,8 +758,8 @@ async def _finish_schedule_edit(update, context, p, done_text: str) -> None:
     set_pending(context._dsh_uid, None) if False else None
     set_pending(update.effective_user.id, None)
     text2, buttons = await schedule_view(update.effective_user.id, 7)
-    await _send(update, text2, parse_mode=ParseMode.HTML,
-                reply_markup=kb(buttons))
+    await _say(update, text2, parse_mode=ParseMode.HTML,
+               reply_markup=kb(buttons), edit=False)
     mid = getattr(notice, "message_id", None)
     if isinstance(mid, int):
         try:
@@ -866,8 +866,8 @@ async def show_schedule_after_cancel(update, context, user_id: int) -> None:
     if update.callback_query is not None:
         await update.callback_query.answer()
     text2, buttons = await schedule_view(user_id, 7)
-    await _send(update, text2, parse_mode=ParseMode.HTML,
-                reply_markup=kb(buttons))
+    await _say(update, text2, parse_mode=ParseMode.HTML,
+               reply_markup=kb(buttons), edit=False)
 
 
 async def _apply_resolve(update, context, p, mode: str) -> None:
@@ -1262,6 +1262,32 @@ async def _cleanup_extras(update: Update, context: ContextTypes.DEFAULT_TYPE,
             pass
 
 
+def _message_ref(message) -> dict[str, int] | None:
+    mid = getattr(message, "message_id", None)
+    chat = getattr(message, "chat_id", None)
+    if isinstance(mid, int) and isinstance(chat, int):
+        return {"chat": chat, "id": mid}
+    return None
+
+
+def _remember_extra(user_id: int, message) -> None:
+    part = _message_ref(message)
+    if part is None:
+        return
+    st = load_state()
+    key = str(user_id)
+    extras = st.setdefault("extra_msgs", {}).setdefault(key, [])
+    if part not in extras:
+        extras.append(part)
+    tracked = st.get("bot_msgs") or {}
+    if part["chat"] == user_id and key in tracked:
+        tracked[key] = [item for item in tracked[key] if item != part["id"]]
+    last = st.get("msg") or {}
+    if last.get(key) == part:
+        last.pop(key)
+    save_state(st)
+
+
 NAV_SCREENS = (
     "menu", "more", "students", "mine", "mine:edit", "pastweek", "notes",
     "reviews", "referrals", "help", "rename", "suggest", "admin",
@@ -1390,8 +1416,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "nav:back":
         await _nav_go(update, context, _nav_pop(user.id))
         return
+    if data == "dismiss":
+        await q.answer()
+        try:
+            await q.message.delete()
+        except Exception:  # noqa: BLE001
+            try:
+                await q.edit_message_text("✔", reply_markup=None)
+            except Exception:  # noqa: BLE001
+                pass
+        return
     _nav_push(user.id, data)
-    if data not in ("noop",):
+    if data != "noop" and not data.startswith("remind:no:"):
         keep = getattr(q.message, "message_id", None)
         try:
             await _cleanup_extras(update, context, keep_id=keep)
@@ -1480,17 +1516,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text=f"🧹 Удалено сообщений: {deleted} (за 48 ч).\n"
                  "Telegram не даёт боту удалять сообщения старше 48 часов.",
             reply_markup=kb([[("🏠 Домой", "menu")]]))
-        return
-
-    if data == "dismiss":
-        await q.answer()
-        try:
-            await q.message.delete()
-        except Exception:  # noqa: BLE001
-            try:
-                await q.edit_message_text("✔")
-            except Exception:  # noqa: BLE001
-                pass
         return
 
     if data == "suggest":
@@ -1650,6 +1675,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             schedule_module.add_cancel(entry["репетитор"], entry["ученик"], day, entry["время"])
             await q.answer()
             await q.edit_message_text("❌ Отменено, запись не добавлена.")
+            notice = _message_ref(q.message)
+            if notice:
+                queue = getattr(context, "job_queue", None)
+                if queue is None:
+                    await _delete_later(context, notice["chat"], notice["id"], delay=2)
+                else:
+                    queue.run_once(_delete_notice_job, when=2,
+                                   data={"chat": notice["chat"], "mid": notice["id"]},
+                                   job_kwargs={"misfire_grace_time": None})
             return
         if action == "move":
             await q.answer()
@@ -1826,6 +1860,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(_faq_text(), parse_mode=ParseMode.HTML,
                                       reply_markup=kb([[("⬅️ Назад", "nav:back")]]))
             return
+        if (get_pending(user.id) or {}).get("шаг") == "расписание_правка":
+            set_pending(user.id, None)
         await show_main(update, context, edit=True)
         return
 
@@ -2221,10 +2257,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text2, buttons = await schedule_view(user.id, 7)
         note = "↩️ Отмена снята — занятие снова в расписании." if ok else \
                "⚠️ Отмена не найдена."
-        await q.edit_message_text(note + "\n\n" + text2,
-                                  parse_mode=ParseMode.HTML,
-                                  reply_markup=kb(buttons),
-                                  link_preview_options=LinkPreviewOptions(is_disabled=True))
+        await _say(update, note + "\n\n" + text2, parse_mode=ParseMode.HTML,
+                   reply_markup=kb(buttons))
         return
 
     if data == "cancel_lesson":
@@ -2322,16 +2356,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg = ("⚠️ Занятие не найдено — вероятно, его уже удалили "
                    "или изменили время. Список обновлён.")
             text2, buttons = await schedule_view(user.id, 7)
-            await q.edit_message_text(msg + "\n\n" + text2,
-                                      parse_mode=ParseMode.HTML,
-                                      reply_markup=kb(buttons),
-                                      link_preview_options=LinkPreviewOptions(is_disabled=True))
+            await _say(update, msg + "\n\n" + text2, parse_mode=ParseMode.HTML,
+                       reply_markup=kb(buttons))
             return
         text2, buttons = await schedule_view(user.id, 7)
-        await q.edit_message_text(msg + "\n\n" + text2,
-                                  parse_mode=ParseMode.HTML,
-                                  reply_markup=kb(buttons),
-                                  link_preview_options=LinkPreviewOptions(is_disabled=True))
+        await _say(update, msg + "\n\n" + text2, parse_mode=ParseMode.HTML,
+                   reply_markup=kb(buttons))
         return
 
     if data == "addonce":
@@ -2387,32 +2417,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text, days_buttons = await schedule_view(user.id, days)
         text = re.sub(r"\*([^*\n]+)\*", r"<b>\1</b>", text)
         text = text.replace("*", "")
-        markup = kb(days_buttons)
-        if len(text) <= 3500:
-            await q.edit_message_text(
-                text, parse_mode=ParseMode.HTML, reply_markup=markup,
-                link_preview_options=LinkPreviewOptions(is_disabled=True))
-            return
-        chunks, cur = [], ""
-        for line in text.split("\n"):
-            if len(cur) + len(line) + 1 > 3500:
-                chunks.append(cur)
-                cur = ""
-            cur += line + "\n"
-        chunks.append(cur)
-        await q.edit_message_text(chunks[0], parse_mode=ParseMode.HTML,
-                                  link_preview_options=LinkPreviewOptions(is_disabled=True))
-        extra = []
-        for i, part in enumerate(chunks[1:], start=1):
-            m = await _send(update, part, parse_mode=ParseMode.HTML,
-                            reply_markup=markup if i == len(chunks) - 1 else None)
-            try:
-                extra.append({"chat": m.chat_id, "id": m.message_id})
-            except Exception:  # noqa: BLE001
-                pass
-        st = load_state()
-        st.setdefault("extra_msgs", {})[str(user.id)] = extra
-        save_state(st)
+        await _say(update, text, parse_mode=ParseMode.HTML, reply_markup=kb(days_buttons))
         return
 
     if data.startswith("add:"):
@@ -2548,6 +2553,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # --- расписание конкретного ученика
     if data == "sch:list":
         await q.answer()
+        p = get_pending(user.id) or {}
+        if p.get("шаг") == "расписание_правка":
+            p["шаг"] = "расписание"
+            p.pop("edit_id", None)
+            p.pop("edit_prompt", None)
+            set_pending(user.id, p)
         await show_student_schedule(update, context)
         return
 
@@ -2632,11 +2643,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         p = {"репетитор": tutor, "шаг": "расписание_правка", "edit_id": rid,
              "ученик": entry.get("ученик", ""), "родитель": entry.get("родитель", "")}
-        set_pending(user.id, p)
-        await q.edit_message_text(
-            "Напишите новое день и время, например Ср 18:30.",
+        prompt = await _say_one(
+            update, "Напишите новый день и время, например Ср 18:30.",
             parse_mode=ParseMode.MARKDOWN,
-            reply_markup=kb([[("⬅️ Назад", "sch:list")]]))
+            reply_markup=kb([[("⬅️ Назад", "sch:list")]]), track=False)
+        p["edit_prompt"] = _message_ref(prompt)
+        _remember_extra(user.id, prompt)
+        set_pending(user.id, p)
         return
 
     # --- добавить ученика (доступно и без начатого черновика)
@@ -3129,7 +3142,7 @@ def _split_long(text: str, limit: int = LIMIT_TEXT) -> list[str]:
 
 
 async def _say(update: Update, text: str, reply_markup=None,
-               parse_mode: str | None = None) -> None:
+               parse_mode: str | None = None, *, edit: bool = True) -> None:
     """Отправить шаг диалога: отредактировать сообщение с кнопкой или ответить текстом.
 
     Длинный текст режется на части: Telegram не принимает >4096 символов,
@@ -3137,20 +3150,24 @@ async def _say(update: Update, text: str, reply_markup=None,
     """
     parts = _split_long(text)
     if len(parts) > 1:
-        # первая часть — в текущее сообщение, остальные — новыми
-        await _say_one(update, parts[0], reply_markup=None, parse_mode=parse_mode)
-        for i, part in enumerate(parts[1:], start=2):
-            last = i == len(parts)
-            await _send(update, part, parse_mode=parse_mode,
-                        reply_markup=with_home(reply_markup) if last else None)
+        user_id = update.effective_user.id
+        message = await _say_one(update, parts[0], parse_mode=parse_mode, edit=edit, track=False)
+        _remember_extra(user_id, message)
+        for i, part in enumerate(parts[1:], start=1):
+            last = i == len(parts) - 1
+            message = await _send(update, part, track=False, parse_mode=parse_mode,
+                                  reply_markup=with_home(reply_markup) if last else None)
+            _remember_extra(user_id, message)
+        _save_msg_id(user_id, getattr(message, "chat_id", None), getattr(message, "message_id", None))
         return
-    await _say_one(update, text, reply_markup=reply_markup, parse_mode=parse_mode)
+    await _say_one(update, text, reply_markup=reply_markup, parse_mode=parse_mode, edit=edit)
 
 
 async def _say_one(update: Update, text: str, reply_markup=None,
-                   parse_mode: str | None = None) -> None:
-    """Отправить один (уже подходящий по длине) экран."""
-    if update.callback_query is not None:
+                   parse_mode: str | None = None, *, edit: bool = True,
+                   track: bool = True):
+    """Показать экран и вернуть сообщение, в котором он открыт."""
+    if edit and update.callback_query is not None:
         try:
             await update.callback_query.edit_message_text(
                 text, parse_mode=parse_mode, reply_markup=with_home(reply_markup),
@@ -3158,16 +3175,13 @@ async def _say_one(update: Update, text: str, reply_markup=None,
         except Exception as e:  # noqa: BLE001
             msg = str(e)
             if "Message is not modified" in msg:
-                return
-            if "Message to edit not found" in msg or "no text in the message" in msg:
-                # сообщение удалено или уже сменилось — шлём новое
-                await _send(update, text, parse_mode=parse_mode,
-                            reply_markup=with_home(reply_markup))
-                return
-            raise
-    else:
-        await _send(update, text, parse_mode=parse_mode,
-                    reply_markup=with_home(reply_markup))
+                return update.callback_query.message
+            if "Message to edit not found" not in msg and "no text in the message" not in msg:
+                raise
+        else:
+            return update.callback_query.message
+    return await _send(update, text, track=track, parse_mode=parse_mode,
+                       reply_markup=with_home(reply_markup))
 
 
 def _student_from_button(roster: list[dict], key: str) -> dict | None:
@@ -3715,10 +3729,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _send(update, "Запись не найдена. Откройте расписание заново.",
                         reply_markup=kb([[("К расписанию", "sched:week")]]))
             return
-        await _resched_now(context)
+        prompt = p.pop("edit_prompt", None)
+        p.pop("edit_id", None)
         p["шаг"] = "расписание"
         set_pending(user.id, p)
+        if prompt:
+            try:
+                await context.bot.delete_message(chat_id=prompt["chat"], message_id=prompt["id"])
+            except Exception:  # noqa: BLE001
+                pass
         await _send(update, "✅ Изменено.", reply_markup=kb([[("⬅️ К расписанию", "sch:list")]]))
+        await _resched_now(context)
         return
 
     # --- новая цена занятия для ученика
@@ -4991,7 +5012,7 @@ async def _maybe_send_note(bot_obj, user_id) -> None:
             return
         await bot_obj.send_message(
             chat_id=UPDATE_NOTE_RECIPIENT_ID, text=text,
-            reply_markup=kb([[("Отлично", "dismiss")]], home=False))
+            reply_markup=kb([[("Хорошо", "dismiss")]], home=False))
         st = load_state()
         if st.get("pending_note") == note:
             st.pop("pending_note", None)

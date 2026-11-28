@@ -99,6 +99,8 @@ class Sandbox:
         self.update_schedule = Mock(return_value=True)
         self.send = AsyncMock()
         self.context = make_context()
+        self.cleanup_extras = bot._cleanup_extras
+        self.cleanup_tracked = bot._cleanup_tracked
         monkeypatch.setattr(bot, "load_state", lambda: copy.deepcopy(self.state))
         monkeypatch.setattr(bot, "save_state", self.save)
         monkeypatch.setattr(bot, "load_config", lambda: {"owner_ids": [101], "access": "list"})
@@ -798,3 +800,128 @@ def test_student_card_and_schedule_link_to_telegram_account_id(aud, monkeypatch,
         assert anchor in schedule
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("target", ["nav:back", "menu", "sched:month"])
+def test_leaving_long_week_removes_every_old_schedule_part(aud, monkeypatch, target):
+    uid, _ = ACTORS["tutor"]
+    delete = AsyncMock()
+    aud.context.bot.delete_message = delete
+    monkeypatch.setattr(bot, "_cleanup_extras", aud.cleanup_extras)
+    monkeypatch.setattr(bot, "_cleanup_tracked", aud.cleanup_tracked)
+    home = AsyncMock()
+    monkeypatch.setattr(bot, "show_main", home)
+    week = "\n".join(ch * 1800 for ch in "АБВ")
+    monkeypatch.setattr(bot, "schedule_view", AsyncMock(side_effect=[
+        (week, [[("Назад", "nav:back"), ("Месяц", "sched:month")]]),
+        ("Месяц", [[("Назад", "nav:back")]]),
+    ]))
+    aud.send.side_effect = [SimpleNamespace(chat_id=uid, message_id=i) for i in (101, 102)]
+
+    async def run():
+        opened = cb_update(uid, "sched:week")
+        opened.callback_query.message.message_id = 100
+        opened.callback_query.message.chat_id = uid
+        await bot.handle_callback(opened, aud.context)
+        assert [m["id"] for m in aud.state["extra_msgs"][str(uid)]] == [100, 101, 102]
+        assert opened.callback_query.edit_message_text.await_args.kwargs["reply_markup"] is None
+        assert aud.send.await_args.kwargs["reply_markup"] is not None
+        clicked = cb_update(uid, target)
+        clicked.callback_query.message.message_id = 102
+        clicked.callback_query.message.chat_id = uid
+        await bot.handle_callback(clicked, aud.context)
+        if target == "sched:month":
+            assert clicked.callback_query.edit_message_text.await_args.args[0] == "Месяц"
+        else:
+            home.assert_awaited_once()
+
+    asyncio.run(run())
+    assert [call.kwargs["message_id"] for call in delete.await_args_list] == [100, 101]
+    assert not aud.state["extra_msgs"].get(str(uid))
+
+
+def test_update_dismiss_keeps_other_messages_and_their_tracking(aud):
+    uid, _ = ACTORS["owner"]
+    aud.state["extra_msgs"] = {str(uid): [{"chat": uid, "id": 4}]}
+    aud.state["bot_msgs"] = {str(uid): [5]}
+    original = copy.deepcopy(aud.state)
+    update = cb_update(uid, "dismiss")
+    update.callback_query.message.delete = AsyncMock()
+    asyncio.run(bot.handle_callback(update, aud.context))
+    update.callback_query.message.delete.assert_awaited_once()
+    bot._cleanup_extras.assert_not_awaited()
+    bot._cleanup_tracked.assert_not_awaited()
+    assert aud.state == original
+
+
+def test_cancel_reminder_deletes_only_confirmation_after_two_seconds(aud, monkeypatch):
+    uid, tutor = ACTORS["tutor"]
+    day = dt.date.today()
+    entry = {"id": "AS201101", "репетитор": tutor, "ученик": "Алекс",
+             "дни": f"{day:%d.%m.%Y}", "время": "18:00", "telegram_id": uid}
+    cancel = Mock()
+    monkeypatch.setattr(bot.schedule_module, "all_entries", lambda: [entry])
+    monkeypatch.setattr(bot.schedule_module, "is_cancelled", lambda *a, **kw: False)
+    monkeypatch.setattr(bot.schedule_module, "add_cancel", cancel)
+    queue = aud.context.job_queue = Mock()
+    delete = aud.context.bot.delete_message = AsyncMock()
+    update = cb_update(uid, f"remind:no:{entry['id']}:{day:%d.%m.%Y}")
+    update.callback_query.message.chat_id = uid
+    update.callback_query.message.message_id = 42
+    aud.state["extra_msgs"] = {str(uid): [{"chat": uid, "id": 4}]}
+    aud.state["bot_msgs"] = {str(uid): [5]}
+    asyncio.run(bot.handle_callback(update, aud.context))
+    cancel.assert_called_once_with(tutor, "Алекс", day, "18:00")
+    assert "Отменено" in update.callback_query.edit_message_text.await_args.args[0]
+    delete.assert_not_awaited()
+    bot._cleanup_extras.assert_not_awaited()
+    bot._cleanup_tracked.assert_not_awaited()
+    assert aud.state["extra_msgs"][str(uid)] == [{"chat": uid, "id": 4}]
+    assert aud.state["bot_msgs"][str(uid)] == [5]
+    queue.run_once.assert_called_once_with(bot._delete_notice_job, when=2,
+                                          data={"chat": uid, "mid": 42},
+                                          job_kwargs={"misfire_grace_time": None})
+    job = SimpleNamespace(data=queue.run_once.call_args.kwargs["data"])
+    asyncio.run(bot._delete_notice_job(SimpleNamespace(job=job, bot=aud.context.bot)))
+    delete.assert_awaited_once_with(chat_id=uid, message_id=42)
+
+
+@pytest.mark.parametrize("action", ["save", "invalid", "sch:list", "menu"])
+def test_schedule_edit_prompt_is_kept_only_while_editing(aud, monkeypatch, action):
+    uid, tutor = ACTORS["tutor"]
+    entry = {"id": "7", "репетитор": tutor, "ученик": "Алекс",
+             "родитель": "Лина", "дни": "Чт", "время": "18:00"}
+    bot.schedule_module.get_entry.return_value = entry
+    delete = aud.context.bot.delete_message = AsyncMock()
+    monkeypatch.setattr(bot, "_cleanup_extras", aud.cleanup_extras)
+    home = AsyncMock()
+    monkeypatch.setattr(bot, "show_main", home)
+    aud.state["msg"] = {str(uid): {"chat": uid, "id": 75}}
+
+    async def run():
+        opened = cb_update(uid, "sch:edit:7")
+        opened.callback_query.message.message_id = 75
+        opened.callback_query.message.chat_id = uid
+        await bot.handle_callback(opened, aud.context)
+        assert "Напишите новый день и время" in opened.callback_query.edit_message_text.await_args.args[0]
+        assert str(uid) not in aud.state["msg"]
+        if action in {"save", "invalid"}:
+            await aud.type(uid, "Ср 18:30" if action == "save" else "ошибка")
+        else:
+            clicked = cb_update(uid, action)
+            clicked.callback_query.message.message_id = 75
+            clicked.callback_query.message.chat_id = uid
+            await bot.handle_callback(clicked, aud.context)
+            if action == "sch:list":
+                assert "Напишите новый день" not in clicked.callback_query.edit_message_text.await_args.args[0]
+            else:
+                home.assert_awaited_once()
+
+    asyncio.run(run())
+    if action == "save":
+        delete.assert_awaited_once_with(chat_id=uid, message_id=75)
+        aud.update_schedule.assert_called_once()
+    else:
+        delete.assert_not_awaited()
+        aud.update_schedule.assert_not_called()
+    assert ((bot.get_pending(uid) or {}).get("шаг") == "расписание_правка") == (action == "invalid")
