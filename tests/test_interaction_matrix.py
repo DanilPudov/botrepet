@@ -101,6 +101,8 @@ class Sandbox:
         self.context = make_context()
         self.cleanup_extras = bot._cleanup_extras
         self.cleanup_tracked = bot._cleanup_tracked
+        self.delete_prev = bot._delete_prev
+        self.send_real = bot._send
         monkeypatch.setattr(bot, "load_state", lambda: copy.deepcopy(self.state))
         monkeypatch.setattr(bot, "save_state", self.save)
         monkeypatch.setattr(bot, "load_config", lambda: {"owner_ids": [101], "access": "list"})
@@ -800,6 +802,44 @@ def test_student_card_and_schedule_link_to_telegram_account_id(aud, monkeypatch,
         assert anchor in schedule
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("person", ["student", "parent"])
+def test_invalid_contact_replaces_prompt_without_link_preview(aud, monkeypatch, person):
+    uid, _ = ACTORS["owner"]
+    delete = aud.context.bot.delete_message = AsyncMock()
+    monkeypatch.setattr(bot, "_delete_prev", aud.delete_prev)
+    monkeypatch.setattr(bot, "_send", aud.send_real)
+    write = Mock(return_value=True)
+    monkeypatch.setattr(bot.students_module, "update_student_row", write)
+
+    async def run():
+        await aud.click(uid, "student:AP201102")
+        opened = cb_update(uid, f"sedit:link_{person}")
+        opened.callback_query.message.chat_id = uid
+        opened.callback_query.message.message_id = 70
+        await bot.handle_callback(opened, aud.context)
+        prompt = opened.callback_query.edit_message_text.await_args
+        assert prompt.kwargs["link_preview_options"].is_disabled
+        assert "https://t.me/username" not in prompt.args[0]
+
+        for mid in (71, 72):
+            update = text_update(uid, "id:ошибка")
+            update.message.reply_text.return_value = SimpleNamespace(chat_id=uid, message_id=mid)
+            await bot.handle_text(update, aud.context)
+            response = update.message.reply_text.await_args
+            assert "Не понял ссылку" in response.args[0]
+            assert response.kwargs["link_preview_options"].is_disabled
+            assert bot.get_pending(uid)["шаг"] == f"правка_link_{person}"
+            write.assert_not_called()
+
+        accepted = text_update(uid, "id:123456789")
+        await bot.handle_text(accepted, aud.context)
+        assert "Ссылка сохранена" in accepted.message.reply_text.await_args.args[0]
+
+    asyncio.run(run())
+    assert [call.kwargs["message_id"] for call in delete.await_args_list] == [70, 71, 72]
+    assert write.call_args.kwargs[f"{person}_link"] == "tg://user?id=123456789"
 
 
 @pytest.mark.parametrize("target", ["nav:back", "menu", "sched:month"])

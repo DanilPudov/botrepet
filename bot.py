@@ -1860,7 +1860,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(_faq_text(), parse_mode=ParseMode.HTML,
                                       reply_markup=kb([[("⬅️ Назад", "nav:back")]]))
             return
-        if (get_pending(user.id) or {}).get("шаг") == "расписание_правка":
+        if (get_pending(user.id) or {}).get("шаг") in (
+                "расписание_правка", "правка_link_student", "правка_link_parent"):
             set_pending(user.id, None)
         await show_main(update, context, edit=True)
         return
@@ -2001,6 +2002,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # --- разделы меню: доступны и без начатого черновика ---
     if data == "students":
         await q.answer()
+        if (get_pending(user.id) or {}).get("шаг") in ("правка_link_student", "правка_link_parent"):
+            set_pending(user.id, None)
         await show_students_list(update, context)
         return
 
@@ -2074,24 +2077,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if what in ("link_student", "link_parent"):
             p["шаг"] = f"правка_{what}"
-            set_pending(user.id, p)
-            await q.edit_message_text(
-                ("🔗 Ссылка на чат с учеником.\n\nМожно отправить:\n"
-                 "• Telegram ID в формате id:123456789\n"
-                 "• https://t.me/username или @username\n"
-                 "• ссылку на ВК: vk.com/username\n"
-                 "• любой другой мессенджер или сайт (wa.me, viber, ok.ru, …)\n"
-                 "• номер телефона\n\n"
-                 "«-» — убрать ссылку."
-                 if what == "link_student" else
-                 "🔗 Ссылка на чат с родителем.\n\nМожно отправить:\n"
-                 "• Telegram ID в формате id:123456789\n"
-                 "• https://t.me/username или @username\n"
-                 "• ссылку на ВК: vk.com/username\n"
-                 "• любой другой мессенджер (wa.me, viber, …)\n"
-                 "• номер телефона\n\n"
-                 "«-» — убрать ссылку."),
+            person = "учеником" if what == "link_student" else "родителем"
+            prompt = await _say_one(
+                update, f"🔗 Ссылка на чат с {person}.\n\n{CONTACT_LINK_FORMATS}",
+                parse_mode=ParseMode.HTML,
                 reply_markup=kb([[("Отменить", "students")]]))
+            ref = _message_ref(prompt)
+            if ref:
+                _save_msg_id(user.id, ref["chat"], ref["id"])
+            set_pending(user.id, p)
             return
         p["шаг"] = f"правка_{what}"
         set_pending(user.id, p)
@@ -3041,6 +3035,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # --------------------------------------------------------------------------- #
 # Шаги диалога записи
 # --------------------------------------------------------------------------- #
+CONTACT_LINK_FORMATS = (
+    "Можно отправить Telegram ID <code>id:123456789</code>, "
+    "имя <code>@username</code>, номер телефона или ссылку на мессенджер.\n\n"
+    "«-» — убрать ссылку."
+)
+
+
 def _save_msg_id(user_id: int, chat_id: int, message_id: int) -> None:
     if not isinstance(message_id, int):
         return
@@ -4073,29 +4074,14 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- правка ссылок
     if step in ("правка_link_student", "правка_link_parent"):
-        _tut_l = p.get("репетитор") or name_by_id(user.id) or ""
-        _stu_l = p.get("ученик") or ""
-        log_action(user.id, "изменил ссылку родителя" if
-                   step == "правка_link_parent" else "изменил ссылку ученика",
-                   f"{_tut_l} — {_stu_l}")
         tutor = p.get("репетитор") or name_by_id(user.id) or ""
         student = p.get("ученик") or ""
-        link = text.strip()
-        if link in ("-", "—", "нет", "убрать"):
-            link = ""
-        else:
-            norm = normalize_link(link)
-            if norm is None:
-                await _send(update,
-                            "Не понял ссылку. Можно:\n"
-                            "• Telegram ID в формате id:123456789\n"
-                            "• https://t.me/username или @username\n"
-                            "• vk.com/username (ВК)\n"
-                            "• https://wa.me/79991234567 (WhatsApp)\n"
-                            "• номер телефона (+79991234567)\n"
-                            "• «-», чтобы убрать")
-                return
-            link = norm
+        link = normalize_link(text)
+        if link is None:
+            await _send(update, f"Не понял ссылку. Попробуйте ещё раз.\n\n{CONTACT_LINK_FORMATS}",
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=kb([[("Отменить", "students")]]))
+            return
         row = p.get("row")
         field = "student_link" if step == "правка_link_student" else "parent_link"
         if row:
@@ -4105,11 +4091,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             saved = students_module.update_student(tutor, student, **_where(p), **{field: link})
         set_pending(user.id, None)
-        try:
-            await _delete_prev(update, context)
-        except Exception:  # noqa: BLE001
-            pass
         if saved:
+            log_action(user.id, "изменил ссылку родителя" if step == "правка_link_parent"
+                       else "изменил ссылку ученика", f"{tutor} — {student}")
             await _send(update, "✅ Ссылка сохранена.",
                         reply_markup=kb([[("⬅️ К ученикам", "students")]]))
         else:
