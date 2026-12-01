@@ -920,6 +920,47 @@ def test_leaving_long_week_removes_every_old_schedule_part(aud, monkeypatch, tar
     assert not aud.state["extra_msgs"].get(str(uid))
 
 
+@pytest.mark.parametrize("day,week", [
+    (dt.date(2026, 8, 31), 1),
+    (dt.date(2026, 9, 6), 1),
+    (dt.date(2026, 9, 7), 2),
+    (dt.date(2026, 12, 1), 14),
+    (dt.date(2026, 12, 6), 14),
+    (dt.date(2026, 12, 7), 15),
+    (dt.date(2027, 1, 4), 19),
+])
+def test_academic_week_starts_on_monday_and_continues_across_new_year(day, week):
+    assert bot.schedule_module.academic_week(day) == week
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_suggestion_prompt_is_removed_only_after_save(aud, monkeypatch, fail):
+    uid, tutor = ACTORS["owner"]
+    delete = aud.context.bot.delete_message = AsyncMock()
+    add = Mock(side_effect=TimeoutError() if fail else None, return_value=7)
+    monkeypatch.setattr(bot.suggestions_module, "add_suggestion", add)
+
+    async def run():
+        opened = cb_update(uid, "suggest")
+        opened.callback_query.message.chat_id = uid
+        opened.callback_query.message.message_id = 70
+        await bot.handle_callback(opened, aud.context)
+        assert bot.get_pending(uid)["prompt_msg"] == {"chat": uid, "id": 70}
+        await aud.type(uid, "Проверка предложения")
+
+    asyncio.run(run())
+    add.assert_called_once_with(tutor, "Проверка предложения", source=str(uid))
+    response = aud.send.await_args.kwargs.get("text") or aud.send.await_args.args[1]
+    if fail:
+        delete.assert_not_awaited()
+        assert bot.get_pending(uid)["шаг"] == "предложение"
+        assert "Не удалось сохранить" in response
+    else:
+        delete.assert_awaited_once_with(chat_id=uid, message_id=70)
+        assert not bot.get_pending(uid)
+        assert "принято в работу" in response
+
+
 def test_update_dismiss_keeps_other_messages_and_their_tracking(aud):
     uid, _ = ACTORS["owner"]
     aud.state["extra_msgs"] = {str(uid): [{"chat": uid, "id": 4}]}

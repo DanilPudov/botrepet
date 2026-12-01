@@ -504,6 +504,16 @@ def parse_days(text: str) -> list[int]:
     return sorted(out)
 
 
+def academic_week(day: dt.date) -> int:
+    """Учебная неделя с понедельника недели, на которую выпадает 1 сентября."""
+    september = dt.date(day.year, 9, 1)
+    start = september - dt.timedelta(days=september.weekday())
+    if day < start:
+        september = dt.date(day.year - 1, 9, 1)
+        start = september - dt.timedelta(days=september.weekday())
+    return (day - start).days // 7 + 1
+
+
 def next_occurrence(entry: dict, after: dt.date | None = None) -> dt.date | None:
     """Ближайшая дата занятия по дням недели (или дата разового)."""
     base = after or dt.date.today()

@@ -1089,8 +1089,9 @@ async def schedule_view(user_id: int, days: int) -> tuple[str, list[list[tuple[s
                      ("❌ Отмена занятия", "cancel_lesson")])
         rows.append([("⬅️ Назад", "nav:back")])
 
-    iso_week = dt.date.today().isocalendar()[1]
-    parity = "чётная" if iso_week % 2 == 0 else "нечётная"
+    week = schedule_module.academic_week(today)
+    parity = "чётная" if week % 2 == 0 else "нечётная"
+    week_label = f"<b>Сейчас {parity} учебная неделя</b> ({week}-я)"
     title = ("📅 <b>Расписание на сегодня</b>" if days <= 1
              else "📅 <b>Расписание по дням недели</b>")
     week_count = 0
@@ -1109,11 +1110,11 @@ async def schedule_view(user_id: int, days: int) -> tuple[str, list[list[tuple[s
                 pass
     week_payout = _ws.payout(week_sum, tutor)
     if days <= 1:
-        text = (title + f"\n*Сейчас {parity} неделя* ({iso_week}-я)\n"
+        text = (title + f"\n{week_label}\n"
                 + "\n"
                 + "\n".join(parts))
     else:
-        text = (title + f"\n*Сейчас {parity} неделя* ({iso_week}-я)\n"
+        text = (title + f"\n{week_label}\n"
                 + f"Занятий на неделю: <b>{week_count}</b> · ожидаемая сумма: "
                 + f"<b>{week_payout} ₽</b> (без учёта комиссии)\n\n"
                 + "\n".join(parts))
@@ -1521,13 +1522,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "suggest":
         await q.answer()
         tutor = name_by_id(user.id) or display_name(user.id) or ""
-        p = {"шаг": "предложение", "репетитор": tutor,
-             "чужой": False}
-        set_pending(user.id, p)
-        await q.edit_message_text(
+        prompt = await _say_one(
+            update,
             "💡 Напишите, что улучшить в боте или добавить. "
             "Ваше предложение попадёт организатору.",
-            reply_markup=kb([[("Отменить", "menu")]]))
+            reply_markup=kb([[("Отменить", "menu")]]), track=False)
+        _remember_extra(user.id, prompt)
+        set_pending(user.id, {"шаг": "предложение", "репетитор": tutor, "чужой": False,
+                              "prompt_msg": _message_ref(prompt)})
         return
 
     if data == "new":
@@ -1861,7 +1863,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                       reply_markup=kb([[("⬅️ Назад", "nav:back")]]))
             return
         if (get_pending(user.id) or {}).get("шаг") in (
-                "расписание_правка", "правка_link_student", "правка_link_parent"):
+                "расписание_правка", "правка_link_student", "правка_link_parent", "предложение"):
             set_pending(user.id, None)
         await show_main(update, context, edit=True)
         return
@@ -3582,10 +3584,20 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # --- предложение по улучшению бота
     if step == "предложение":
         tutor = p.get("репетитор") or display_name(user.id) or f"ID {user.id}"
-        log_action(user.id, "предложил улучшение", text[:60])
-        row = suggestions_module.add_suggestion(tutor, text[:500],
-                                                source=str(user.id))
+        try:
+            row = suggestions_module.add_suggestion(tutor, text[:500], source=str(user.id))
+        except Exception as error:  # noqa: BLE001
+            log(f"Не удалось сохранить предложение: {type(error).__name__}")
+            await _send(update, "Не удалось сохранить предложение. Отправьте его ещё раз.")
+            return
         set_pending(user.id, None)
+        prompt = p.get("prompt_msg")
+        if prompt:
+            try:
+                await context.bot.delete_message(chat_id=prompt["chat"], message_id=prompt["id"])
+            except Exception:  # noqa: BLE001
+                pass
+        log_action(user.id, "предложил улучшение", text[:60])
         is_owner = role_of(user.id) == OWNER
         if is_owner:
             try:
