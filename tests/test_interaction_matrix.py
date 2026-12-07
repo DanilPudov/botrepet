@@ -933,6 +933,40 @@ def test_academic_week_starts_on_monday_and_continues_across_new_year(day, week)
     assert bot.schedule_module.academic_week(day) == week
 
 
+def test_past_period_shows_undated_sheet_rows_and_their_payment_status(aud, monkeypatch):
+    uid, tutor = ACTORS["tutor"]
+    start, end = bot._ws.past_period_bounds(tutor)
+    sample = [
+        bot.checks_writer.HEADER,
+        ["18:00", f"{start:%d.%m.%Y}", tutor, "Занятие в периоде", "", "1700"],
+        ["", "", tutor, "Занятие с ID", "Родитель", "2000"] + [""] * 5 + ["AL071206"],
+        ["", "", tutor, "Занятие без ID", "", "1500"],
+        ["18:00", f"{end + dt.timedelta(days=1):%d.%m.%Y}", tutor, "Занятие позже", "", "1600"],
+        ["", "", "Другой репетитор", "Чужая строка", "", "900"],
+    ]
+    read = Mock(side_effect=lambda **opts: bot.checks_writer._rows_from(
+        "book", "История", values=sample, include_undated=opts["include_undated"]))
+    monkeypatch.setattr(bot.checks_writer, "read_lessons", read)
+    monkeypatch.setattr(bot.checks_writer, "lesson_flags", lambda: {
+        ("book", "История", 2): "paid", ("book", "История", "AL071206"): "no",
+        ("book", "История", 4): "paid",
+    })
+    show = AsyncMock()
+    monkeypatch.setattr(bot, "_say", show)
+
+    asyncio.run(bot.show_past_week(cb_update(uid, "pastweek"), aud.context))
+
+    read.assert_called_once_with(include_history=True, include_undated=True)
+    dated, undated = show.await_args.args[1].split("<b>Без даты</b>")
+    assert "Занятие в периоде" in dated
+    assert "подтверждено: <b>1700 ₽</b>" in dated
+    assert "❌ не подтверждено: <b>0 ₽</b>" in dated
+    assert "❌ Занятие с ID (Родитель) — 2000 ₽" in undated
+    assert "✅ Занятие без ID — 1500 ₽" in undated
+    assert "Занятие позже" not in dated + undated
+    assert "Чужая строка" not in dated + undated
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_suggestion_prompt_is_removed_only_after_save(aud, monkeypatch, fail):
     uid, tutor = ACTORS["owner"]

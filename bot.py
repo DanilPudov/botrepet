@@ -4499,21 +4499,22 @@ async def show_past_week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     today = dt.date.today()
     monday, sunday = _ws.past_period_bounds(tutor, today)
     try:
-        all_lessons = checks_writer.read_lessons(include_history=True)
+        all_lessons = checks_writer.read_lessons(include_history=True, include_undated=True)
     except Exception:  # noqa: BLE001
-        all_lessons = checks_writer.read_lessons()
-    lessons = [x for x in all_lessons
-               if names_match(x["репетитор"], tutor)
-               and monday <= x["дата"] <= sunday]
+        all_lessons = checks_writer.read_lessons(include_undated=True)
+    own = [x for x in all_lessons if names_match(x["репетитор"], tutor)]
+    lessons = [x for x in own if x["дата"] is not None and monday <= x["дата"] <= sunday]
     lessons.sort(key=lambda x: (x["дата"], _time_key(x["время"])))
+    undated = [x for x in own if x["дата"] is None]
     try:
         flags = checks_writer.lesson_flags()
     except Exception:  # noqa: BLE001
         flags = {}
     parts = []
+    undated_parts = []
     rows = []
     paid_sum = no_sum = _unknown_sum = 0
-    for x in lessons:
+    for x in lessons + undated:
         st = checks_writer.lesson_payment_status(x, flags)
         mark = "✅" if st == "paid" else ("❌" if st == "no" else "⚪️")
         stud = students_module.find_student(
@@ -4525,9 +4526,12 @@ async def show_past_week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         who = links_module.link_html(su, x["ученик"])
         if par:
             who += " (" + links_module.link_html(pu, par) + ")"
-        parts.append(f"{mark} {WEEKDAYS_RU[x['дата'].weekday()]} "
-                     f"{x['дата']:%d.%m} {x['время']} {who} — "
-                     f"{x['сумма']} ₽")
+        day = x["дата"]
+        details = f"{x['время']} {who} — {x['сумма']} ₽".strip()
+        if day is None:
+            undated_parts.append(f"{mark} {details}")
+            continue
+        parts.append(f"{mark} {WEEKDAYS_RU[day.weekday()]} {day:%d.%m} {details}")
         if st == "paid":
             paid_sum += x["сумма"]
         elif st == "no":
@@ -4547,6 +4551,8 @@ async def show_past_week(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 + f"\n\n<b>Итого — {_payout} ₽</b>"
               + ("" if _ws.is_family(tutor) else
                  f" ({_ws.payout_note(tutor)})"))
+    if undated_parts:
+        text += "\n\n<b>Без даты</b>\n" + "\n".join(undated_parts)
     rows.append([("⬅️ Назад", "nav:back")])
     await _say(update, text, parse_mode=ParseMode.HTML, reply_markup=kb(rows))
 

@@ -526,7 +526,7 @@ def _day_from_id(lesson_id: str) -> dt.date | None:
 
 
 def _rows_from(sh_id: str, title: str,
-               values: list | None = None) -> list[dict]:
+               values: list | None = None, *, include_undated: bool = False) -> list[dict]:
     """Читает занятия по схеме:
     A время | B дата | C репетитор | D имя ученика | E имя родителя |
     F сумма | G комментарий | H первое | I как прошло | J будут |
@@ -545,10 +545,10 @@ def _rows_from(sh_id: str, title: str,
             continue
         tutor = norm_name(row[2]) if len(row) > 2 else ""
         d = _parse_day(row[1]) if len(row) > 1 else None
-        if d is None:
+        if d is None and not include_undated:
             # пустая дата: ID хранит её в начале (151117 → 15.11)
             d = _day_from_id(_cell(row, 11))
-        if not tutor or d is None:
+        if not tutor or (d is None and (not include_undated or not (_cell(row, 3) or _cell(row, 5)))):
             continue
         student = _cell(row, 3)
         parent = _cell(row, 4)
@@ -1166,9 +1166,9 @@ def read_lessons_for_save(tutor: str) -> list[dict]:
 
 
 def read_lessons(include_history: bool = False,
-                 with_checks: bool = False) -> list[dict]:
-    """Занятия из всех листов «Истории» (+ «Чеки Репет» при with_checks)."""
-    key = ("lessons", bool(include_history), bool(with_checks))
+                 with_checks: bool = False, *, include_undated: bool = False) -> list[dict]:
+    """Читать занятия. При include_undated показывать дату из таблицы, если она есть."""
+    key = ("lessons", bool(include_history), bool(with_checks), include_undated)
     cached = _cache_get(key)
     if cached is not None:
         return cached
@@ -1198,7 +1198,7 @@ def read_lessons(include_history: bool = False,
         log(f"Пакетное чтение не удалось: {e}")
         batch = [None] * len(lesson_sheets)
     for t, vals in zip(lesson_sheets, batch):
-        for x in _rows_from(hist_id, t, values=vals):
+        for x in _rows_from(hist_id, t, values=vals, include_undated=include_undated):
             x["лист"] = t
             lessons.append(x)
 
@@ -1207,7 +1207,8 @@ def read_lessons(include_history: bool = False,
     # а не при каждом чтении: это экономит ~5 секунд.
     try:
         for x in _rows_from(cfg["sheets"]["recept"],
-                            cfg["sheets"]["recept_checks_sheet"]):
+                            cfg["sheets"]["recept_checks_sheet"],
+                            include_undated=include_undated):
             x["лист"] = "Чеки"
             lessons.append(x)
     except Exception as e:  # noqa: BLE001
@@ -1218,7 +1219,8 @@ def read_lessons(include_history: bool = False,
         import workspaces as _ws
         for _tutor, _sid in _ws.WORKSPACES.items():
             try:
-                for x in _rows_from(_sid, _ws.WORKSPACE_LESSONS_SHEET):
+                for x in _rows_from(_sid, _ws.WORKSPACE_LESSONS_SHEET,
+                                    include_undated=include_undated):
                     x["лист"] = f"Занятия ({_tutor})"
                     lessons.append(x)
             except Exception as e:  # noqa: BLE001
@@ -1229,7 +1231,7 @@ def read_lessons(include_history: bool = False,
     if include_history:
         hist_sheet = cfg["sheets"]["history_sheet"]
         if hist_sheet not in lesson_sheets:
-            for x in _rows_from(hist_id, hist_sheet):
+            for x in _rows_from(hist_id, hist_sheet, include_undated=include_undated):
                 x["лист"] = hist_sheet
                 lessons.append(x)
 
@@ -1251,6 +1253,8 @@ def read_lessons(include_history: bool = False,
                          les["сумма"])
         elif lid:
             dedup_key = (source, lid)
+        elif les["дата"] is None:
+            dedup_key = (source, les["row_number"])
         else:
             dedup_key = (les["репетитор"], les["дата"],
                          norm_name(les["ученик"]), les["сумма"],
