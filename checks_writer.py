@@ -296,9 +296,11 @@ def _foreground(color: dict) -> dict:
 
 
 def _format_row(sh_id: str, title: str, row: int) -> None:
-    """Выбрать контрастный текст для каждой ячейки новой строки."""
+    """Оформить новую запись с учётом правил листа назначения."""
     from sheets_util import sheets
 
+    config = load_config().get("sheets", {})
+    is_shared_checks = (sh_id == config.get("recept") and title == config.get("recept_checks_sheet"))
     api = sheets().spreadsheets()
     escaped_title = title.replace("'", "''")
     meta = _exec(api.get(
@@ -323,7 +325,7 @@ def _format_row(sh_id: str, title: str, row: int) -> None:
     for col in range(len(HEADER)):
         cell = cells[col] if col < len(cells) else {}
         background = _background_color(cell.get("effectiveFormat") or {}, theme_colors)
-        color = _text_color(default_bg if background is None else background)
+        color = WHITE if is_shared_checks else _text_color(default_bg if background is None else background)
         text_formats.append({"userEnteredFormat": {"textFormat": _foreground(color)}})
 
     rng = {"sheetId": sid, "startRowIndex": row - 1, "endRowIndex": row,
@@ -334,7 +336,7 @@ def _format_row(sh_id: str, title: str, row: int) -> None:
             "rows": [{"values": text_formats}],
             "fields": _TEXT_COLOR_FIELDS}},
         {"repeatCell": {
-            "range": rng,
+            "range": {**rng, "endColumnIndex": len(HEADER)} if is_shared_checks else rng,
             "cell": {"userEnteredFormat": {
                 "horizontalAlignment": "CENTER",
                 "verticalAlignment": "MIDDLE",

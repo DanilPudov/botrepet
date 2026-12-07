@@ -38,7 +38,8 @@ def test_failed_read_does_not_select_an_occupied_row(monkeypatch):
 
 @pytest.mark.parametrize("confirmed", [True, False])
 @pytest.mark.parametrize("background", [None, cw.BLACK, cw.WHITE])
-def test_append_locks_through_write_and_sets_neutral_text(monkeypatch, confirmed, background):
+@pytest.mark.parametrize("shared_checks", [True, False])
+def test_append_locks_through_write_and_formats_text(monkeypatch, confirmed, background, shared_checks):
     api = MagicMock()
     sheet = api.spreadsheets.return_value
     sheet.get.return_value.execute.return_value = {
@@ -58,7 +59,10 @@ def test_append_locks_through_write_and_sets_neutral_text(monkeypatch, confirmed
         }],
     }
     monkeypatch.setattr(sheets_util, "sheets", lambda: api)
-    monkeypatch.setattr(cw, "_target", lambda tutor: ("book", "Lessons"))
+    monkeypatch.setattr(cw, "load_config", lambda: {"sheets": {
+        "recept": "checks", "recept_checks_sheet": "Lessons",
+    }})
+    monkeypatch.setattr(cw, "_target", lambda tutor: ("checks" if shared_checks else "book", "Lessons"))
     monkeypatch.setattr(cw, "ensure_target_sheet", lambda *args: None)
     monkeypatch.setattr(cw, "find_next_free_row", lambda *args: 4)
     monkeypatch.setattr(cw, "next_lesson_id", lambda *args: "123")
@@ -74,12 +78,18 @@ def test_append_locks_through_write_and_sets_neutral_text(monkeypatch, confirmed
         assert colors["start"] == {"sheetId": 9, "rowIndex": 3, "columnIndex": 0}
         assert colors["fields"] == cw._TEXT_COLOR_FIELDS
         default = cw.WHITE if background == cw.BLACK else cw.BLACK
-        expected_colors = [cw.BLACK, cw.WHITE, cw.WHITE] + [default] * 9
+        expected_colors = [cw.WHITE] * 12 if shared_checks else [cw.BLACK, cw.WHITE, cw.WHITE] + [default] * 9
         cells = colors["rows"][0]["values"]
         assert [c["userEnteredFormat"]["textFormat"] for c in cells] == [
             {"foregroundColor": color, "foregroundColorStyle": {"rgbColor": color}}
             for color in expected_colors
         ]
+        alignment = requests[1]["repeatCell"]
+        assert alignment["range"]["startColumnIndex"] == 0
+        assert alignment["range"]["endColumnIndex"] == (12 if shared_checks else 10)
+        assert alignment["cell"]["userEnteredFormat"] == {
+            "horizontalAlignment": "CENTER", "verticalAlignment": "MIDDLE",
+        }
 
     monkeypatch.setattr(cw, "update_values", write)
     assert cw.append_check({"сумма": 1200, "оплачено": confirmed}) == 4
