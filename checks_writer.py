@@ -540,7 +540,7 @@ def _rows_from(sh_id: str, title: str,
         except Exception:  # noqa: BLE001
             return []
     out = []
-    for row in rows[1:]:
+    for row_number, row in enumerate(rows[1:], start=2):
         if len(row) < 4:        # нужны хотя бы A..D; сумма может быть пустой
             continue
         tutor = norm_name(row[2]) if len(row) > 2 else ""
@@ -575,6 +575,7 @@ def _rows_from(sh_id: str, title: str,
             "лист": _cell(row, 12) if len(row) > 12 else title,
             "spreadsheet_id": sh_id,
             "sheet_title": title,
+            "row_number": row_number,
         })
     return out
 
@@ -830,20 +831,17 @@ def _color_to_status(r: float, g: float, b: float) -> str:
     return ""
 
 
-LessonFlags = dict[tuple[str, str, str], str]
+LessonFlags = dict[tuple[str, str, str | int], str]
 
 
 def lesson_payment_status(lesson: dict, flags: LessonFlags) -> str:
     """Статус записи из исходной книги и листа."""
-    return flags.get(
-        (lesson.get("spreadsheet_id", ""), lesson.get("sheet_title", ""),
-         str(lesson.get("id") or "").strip()),
-        "",
-    )
+    key = str(lesson.get("id") or "").strip() or lesson.get("row_number", 0)
+    return flags.get((lesson.get("spreadsheet_id", ""), lesson.get("sheet_title", ""), key), "")
 
 
 def lesson_flags() -> LessonFlags:
-    """Цвет суммы (F) по ключу (книга, лист, ID занятия).
+    """Цвет суммы (F) по книге, листу и ID либо номеру строки.
 
     На каждый лист — один запрос и только нужные колонки (F и L),
     а не весь диапазон A1:L. Результат кэшируется на 25 секунд.
@@ -858,8 +856,8 @@ def lesson_flags() -> LessonFlags:
     checks_title = cfg["sheets"]["recept_checks_sheet"]
 
     out: LessonFlags = {}
-    fields = ("sheets(data(rowData(values("
-              "formattedValue,effectiveFormat/textFormat/foregroundColor))))")
+    fields = ("sheets(data(startRow,startColumn,rowData(values(formattedValue,"
+              "effectiveFormat(textFormat(foregroundColor,foregroundColorStyle(rgbColor)))))))")
 
     def _scan(sh_id: str, title: str) -> None:
         try:
@@ -871,45 +869,27 @@ def lesson_flags() -> LessonFlags:
         except Exception as e:  # noqa: BLE001
             log(f"Не прочитал цвета «{title}»: {e}")
             return
-        per_range = grid.get("sheets") or []
-        if not per_range:
-            return
-
-        def _rows_of(sheet_obj, pos=0):
-            data = (sheet_obj.get("data") or [])
-            if len(data) <= pos:
-                return []
-            return data[pos].get("rowData", [])
-
-        first = per_range[0]
-        data_parts = first.get("data") or []
-        if len(data_parts) >= 2:
-            # Google вернул оба диапазона внутри одной записи листа
-            sum_rows = _rows_of(first, 0)   # F (сумма)
-            id_rows = _rows_of(first, 1)    # L (ID)
-        elif len(per_range) >= 2:
-            sum_rows = _rows_of(per_range[0], 0)
-            id_rows = _rows_of(per_range[1], 0)
-        else:
-            return
-        for idx, id_row in enumerate(id_rows):
-            cells = id_row.get("values", [])
-            if not cells:
+        columns: dict[int, dict[int, dict]] = {}
+        for sheet in grid.get("sheets", []):
+            for block in sheet.get("data", []):
+                column = columns.setdefault(block.get("startColumn", 0), {})
+                for n, row in enumerate(block.get("rowData", []), start=block.get("startRow", 0) + 1):
+                    cells = row.get("values") or []
+                    if cells:
+                        column[n] = cells[0]
+        id_rows = columns.get(11, {})
+        for n, cell in columns.get(5, {}).items():
+            if n < FIRST_DATA_ROW:
                 continue
-            lid = str(cells[0].get("formattedValue") or "").strip()
-            if not lid:
-                continue
-            fg = None
-            if idx < len(sum_rows):
-                sc = sum_rows[idx].get("values", [])
-                if sc:
-                    fg = ((sc[0].get("effectiveFormat") or {})
-                          .get("textFormat", {}).get("foregroundColor"))
-            fg = fg or {}
+            lid = str(id_rows.get(n, {}).get("formattedValue") or "").strip()
+            fmt = (cell.get("effectiveFormat") or {}).get("textFormat") or {}
+            fg = (fmt.get("foregroundColorStyle") or {}).get("rgbColor")
+            if fg is None:
+                fg = fmt.get("foregroundColor") or {}
             r = float(fg.get("red", 0))
             g = float(fg.get("green", 0))
             b = float(fg.get("blue", 0))
-            out[(sh_id, title, lid)] = _color_to_status(r, g, b)
+            out[(sh_id, title, lid or n)] = _color_to_status(r, g, b)
 
     try:
         meta = sheets().spreadsheets().get(spreadsheetId=hist_id).execute()

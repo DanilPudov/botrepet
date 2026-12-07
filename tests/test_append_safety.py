@@ -110,3 +110,37 @@ def test_manual_payment_status_can_recolor_neutral_sum(monkeypatch):
     assert change["cell"]["userEnteredFormat"]["textFormat"]["foregroundColorStyle"] == {
         "rgbColor": cw.GREEN,
     }
+
+
+def test_archived_payment_colors_also_work_without_lesson_id(monkeypatch):
+    import workspaces
+
+    api = MagicMock()
+    monkeypatch.setattr(sheets_util, "sheets", lambda: api)
+    monkeypatch.setattr(workspaces, "WORKSPACES", {})
+    monkeypatch.setattr(cw, "_READ_CACHE", {})
+    monkeypatch.setattr(cw, "load_config", lambda: {"sheets": {
+        "history": "hist", "recept": "checks", "recept_checks_sheet": "Чеки",
+    }})
+    green = {"effectiveFormat": {"textFormat": {"foregroundColorStyle": {"rgbColor": cw.GREEN}}}}
+    red = {"effectiveFormat": {"textFormat": {"foregroundColor": cw.RED}}}
+    grid = {"sheets": [{"data": [
+        {"startColumn": 11, "startRow": 2, "rowData": [
+            {"values": [{"formattedValue": "AL051201"}]},
+        ]},
+        {"startColumn": 5, "startRow": 1, "rowData": [
+            {"values": [green]}, {"values": [red]}, {"values": [{}]},
+        ]},
+    ]}]}
+    api.spreadsheets.return_value.get.side_effect = lambda **kw: MagicMock(execute=lambda: (
+        {"sheets": [{"properties": {"title": "История"}}]} if "ranges" not in kw else
+        grid if kw["spreadsheetId"] == "hist" else {"sheets": []}
+    ))
+    rows = [cw.HEADER] + [
+        ["18:00", "05.12.2026", "Репетитор", "Ученик", "", "1700"] + [""] * 5 + [lid]
+        for lid in ("", "AL051201", "")
+    ]
+    lessons = cw._rows_from("hist", "История", values=rows)
+    flags = cw.lesson_flags()
+    assert [cw.lesson_payment_status(lesson, flags) for lesson in lessons] == ["paid", "no", ""]
+    assert cw.lesson_payment_status({**lessons[0], "spreadsheet_id": "checks"}, flags) == ""
