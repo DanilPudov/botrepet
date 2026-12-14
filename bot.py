@@ -5148,13 +5148,17 @@ async def check_suggestions_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_init(app: Application):
-    await app.bot.set_my_commands([
-        BotCommand("start", "Главное меню"),
-        BotCommand("new", "Записать занятие"),
-        BotCommand("mine", "Текущие занятия"),
-        BotCommand("faq", "FAQ"),
-        BotCommand("help", "FAQ"),
-    ])
+    log("Соединение с Telegram установлено.")
+    try:
+        await app.bot.set_my_commands([
+            BotCommand("start", "Главное меню"),
+            BotCommand("new", "Записать занятие"),
+            BotCommand("mine", "Текущие занятия"),
+            BotCommand("faq", "FAQ"),
+            BotCommand("help", "FAQ"),
+        ])
+    except (NetworkError, RetryAfter) as error:
+        log(f"Не удалось обновить команды Telegram: {type(error).__name__}")
     await _ensure_accounts()
     try:
         await notify_update(app)
@@ -5392,12 +5396,16 @@ def main():
         )
 
     _ver = _build_version()
-    log(f"Бот запущен. Сборка {_ver}. Режим доступа: {cfg.get('access')}")
+    log(f"Подключение к Telegram. Сборка {_ver}. Режим доступа: {cfg.get('access')}")
     try:
-        app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+        app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True,
+                        bootstrap_retries=8)
     except InvalidToken:
         print_token_rejected()
         sys.exit(3)
+    except NetworkError:
+        log("Telegram недоступен после повторных попыток. Проверьте сеть BotHost.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

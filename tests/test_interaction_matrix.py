@@ -933,6 +933,54 @@ def test_academic_week_starts_on_monday_and_continues_across_new_year(day, week)
     assert bot.schedule_module.academic_week(day) == week
 
 
+@pytest.mark.parametrize("error,exit_code", [
+    (bot.NetworkError("offline"), 1),
+    (bot.InvalidToken("rejected"), 3),
+])
+def test_startup_retries_network_and_distinguishes_invalid_token(monkeypatch, error, exit_code):
+    log = Mock()
+    rejected = Mock()
+    app = Mock(job_queue=None)
+    app.run_polling.side_effect = error
+    builder = Mock()
+    builder.token.return_value = builder
+    builder.post_init.return_value = builder
+    builder.build.return_value = app
+    monkeypatch.setattr(bot.Application, "builder", lambda: builder)
+    monkeypatch.setattr(bot, "_single_instance", Mock())
+    monkeypatch.setattr(bot.sheets_util, "configure_logging", Mock())
+    monkeypatch.setattr(bot, "load_config", lambda: {"access": "list"})
+    monkeypatch.setattr(bot, "log", log)
+    monkeypatch.setattr(bot, "print_token_rejected", rejected)
+    monkeypatch.setattr(sys, "argv", ["bot.py"])
+    monkeypatch.setenv("BOT_TOKEN", "123456:test")
+
+    with pytest.raises(SystemExit) as stopped:
+        bot.main()
+
+    assert stopped.value.code == exit_code
+    assert app.run_polling.call_args.kwargs["bootstrap_retries"] == 8
+    messages = [call.args[0] for call in log.call_args_list]
+    assert any("Подключение к Telegram" in message for message in messages)
+    assert all("Соединение с Telegram установлено" not in message for message in messages)
+    assert any("Telegram недоступен" in message for message in messages) == (exit_code == 1)
+    assert rejected.called == (exit_code == 3)
+
+
+def test_command_update_network_error_does_not_abort_initialized_bot(monkeypatch):
+    log = Mock()
+    ensure = AsyncMock()
+    monkeypatch.setattr(bot, "log", log)
+    monkeypatch.setattr(bot, "_ensure_accounts", ensure)
+    monkeypatch.setattr(bot, "notify_update", AsyncMock())
+    monkeypatch.setattr(bot, "check_suggestions_job", AsyncMock())
+    app = SimpleNamespace(bot=SimpleNamespace(
+        set_my_commands=AsyncMock(side_effect=bot.NetworkError("offline"))))
+    asyncio.run(bot.post_init(app))
+    assert log.call_args_list[0].args[0] == "Соединение с Telegram установлено."
+    ensure.assert_awaited_once()
+
+
 def test_past_period_shows_undated_sheet_rows_and_their_payment_status(aud, monkeypatch):
     uid, tutor = ACTORS["tutor"]
     start, end = bot._ws.past_period_bounds(tutor)
